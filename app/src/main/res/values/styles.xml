@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Street Football</string>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101915</item>
+        <item name="android:colorAccent">#C9FB63</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
