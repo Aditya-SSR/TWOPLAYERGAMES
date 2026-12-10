@@ -17,7 +17,16 @@ sealed interface MatchMessage {
         val clientTick: Int = 0,
     ) : MatchMessage
     @Serializable data class Snapshot(val frame: Frame) : MatchMessage
-    @Serializable data class Ready(val matchId: String) : MatchMessage
+    /** Proposes a rematch of [matchId] lasting [seconds]. A [counter] answers an offer with a different length. */
+    @Serializable data class RematchOffer(
+        val matchId: String,
+        val seconds: Int,
+        val counter: Boolean = false,
+    ) : MatchMessage
+    /** Accepts or declines the opponent's current offer. */
+    @Serializable data class RematchReply(val matchId: String, val accept: Boolean) : MatchMessage
+    /** Withdraws an offer, or an acceptance the host has not acted on yet. */
+    @Serializable data class RematchCancel(val matchId: String) : MatchMessage
     @Serializable data class Presence(val away: Boolean) : MatchMessage
     @Serializable data class Ping(val nonce: Long) : MatchMessage
     @Serializable data class Pong(val nonce: Long) : MatchMessage
@@ -26,7 +35,7 @@ sealed interface MatchMessage {
 
 @OptIn(ExperimentalSerializationApi::class)
 object MatchProtocol {
-    const val VERSION = 3
+    const val VERSION = 4
     private const val MAX_BYTES = 4096
     private val json = Json { classDiscriminator = "kind" }
 
@@ -35,11 +44,14 @@ object MatchProtocol {
         is MatchMessage.Hello -> json.encodeToString<MatchMessage>(message).encodeToByteArray()
         is MatchMessage.Input -> binary(1, MatchMessage.Input.serializer(), message)
         is MatchMessage.Snapshot -> binary(2, Frame.serializer(), message.frame)
-        is MatchMessage.Ready -> binary(3, MatchMessage.Ready.serializer(), message)
         is MatchMessage.Presence -> binary(4, MatchMessage.Presence.serializer(), message)
         MatchMessage.Leave -> byteArrayOf(5)
         is MatchMessage.Ping -> binary(6, MatchMessage.Ping.serializer(), message)
         is MatchMessage.Pong -> binary(7, MatchMessage.Pong.serializer(), message)
+        // Tag 3 belonged to the old one-tap rematch message and stays unused.
+        is MatchMessage.RematchOffer -> binary(8, MatchMessage.RematchOffer.serializer(), message)
+        is MatchMessage.RematchReply -> binary(9, MatchMessage.RematchReply.serializer(), message)
+        is MatchMessage.RematchCancel -> binary(10, MatchMessage.RematchCancel.serializer(), message)
     }
 
     private fun <T> binary(tag: Byte, serializer: KSerializer<T>, data: T): ByteArray =
@@ -56,11 +68,13 @@ object MatchProtocol {
                 when (bytes[0].toInt()) {
                     1 -> ProtoBuf.decodeFromByteArray(MatchMessage.Input.serializer(), body)
                     2 -> MatchMessage.Snapshot(ProtoBuf.decodeFromByteArray(Frame.serializer(), body))
-                    3 -> ProtoBuf.decodeFromByteArray(MatchMessage.Ready.serializer(), body)
                     4 -> ProtoBuf.decodeFromByteArray(MatchMessage.Presence.serializer(), body)
                     5 -> if (body.isEmpty()) MatchMessage.Leave else return null
                     6 -> ProtoBuf.decodeFromByteArray(MatchMessage.Ping.serializer(), body)
                     7 -> ProtoBuf.decodeFromByteArray(MatchMessage.Pong.serializer(), body)
+                    8 -> ProtoBuf.decodeFromByteArray(MatchMessage.RematchOffer.serializer(), body)
+                    9 -> ProtoBuf.decodeFromByteArray(MatchMessage.RematchReply.serializer(), body)
+                    10 -> ProtoBuf.decodeFromByteArray(MatchMessage.RematchCancel.serializer(), body)
                     else -> return null
                 }
             }
@@ -77,7 +91,9 @@ object MatchProtocol {
             is MatchMessage.Hello -> validId(message.token)
             is MatchMessage.Input -> validId(message.matchId) && message.value.valid() && message.clientTick in 0..1_000_000
             is MatchMessage.Snapshot -> validFrame(message.frame)
-            is MatchMessage.Ready -> validId(message.matchId)
+            is MatchMessage.RematchOffer -> validId(message.matchId) && MatchLength.valid(message.seconds)
+            is MatchMessage.RematchReply -> validId(message.matchId)
+            is MatchMessage.RematchCancel -> validId(message.matchId)
             is MatchMessage.Ping -> message.nonce > 0
             is MatchMessage.Pong -> message.nonce > 0
             is MatchMessage.Presence, MatchMessage.Leave -> true

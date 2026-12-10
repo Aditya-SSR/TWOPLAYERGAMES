@@ -398,6 +398,7 @@ private fun Settings(app: FootballApp) {
     PageTitle("Settings")
     ToggleRow("Match sounds", options.sound) { app.sound(it) }
     ToggleRow("Impact haptics", options.haptics) { app.haptics(it) }
+    ToggleRow("Smooth rival motion", options.smoothing) { app.smoothing(it) }
     HorizontalDivider()
     Text("Appearance", style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

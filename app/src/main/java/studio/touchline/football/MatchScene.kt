@@ -25,6 +25,8 @@ import studio.touchline.core.Hit
 import studio.touchline.core.Impact
 import studio.touchline.core.Phase
 import studio.touchline.core.Pitch
+import studio.touchline.core.RematchTalk
+import studio.touchline.core.RemoteSmoother
 
 class MatchScene(
     private val mode: Mode,
@@ -48,6 +50,14 @@ class MatchScene(
 
     private val display = Array(2) { Vector2() }
     private val displayedBall = Vector2()
+    // The guest draws the host's player through this. Host and local matches simulate it directly and need no help.
+    private val smoothing = app.options.value.smoothing
+    private val rivalSmoother = RemoteSmoother()
+    // What the old lerp-to-latest drawing would have shown, kept only to compare against in debug traces.
+    private val legacyRival = Vector2()
+    private val lastRival = Vector2()
+    private val lastLegacyRival = Vector2()
+    private var hasLastRival = false
     private val trail = Array(8) { Vector2() }
     private var trailSize = 0
     private var trailNext = 0
@@ -161,6 +171,11 @@ class MatchScene(
             if (x in 62f..298f) {
                 if (y in 294f..337f) layer.primary?.invoke()
                 if (y in 243f..286f) layer.secondary?.invoke()
+                layer.stepper?.let { stepper ->
+                    if (y in STEPPER_BOTTOM..STEPPER_TOP) {
+                        if (x <= 110f) stepper.shorter() else if (x >= 250f) stepper.longer()
+                    }
+                }
             }
             return true
         }
@@ -190,10 +205,15 @@ class MatchScene(
         val preview = match.takePreview()
         val snap = mode != Mode.GUEST || discontinuity
         val mix = (delta * 25f).coerceIn(0f, 1f)
+        val now = System.nanoTime() / 1e9
         for (slot in frame.players.indices) {
             val predicted = if (slot == localSlot && mode == Mode.GUEST) match.predictedPlayer else null
             val body = predicted ?: frame.players[slot]
             val position = display[slot]
+            if (mode == Mode.GUEST && slot != localSlot) {
+                drawRival(frame, body, position, snap, now, mix)
+                continue
+            }
             val displacement = hypot(position.x - body.x, position.y - body.y)
             if (snap || predicted != null && displacement <= 12f) {
                 position.set(body.x, body.y)
@@ -234,6 +254,37 @@ class MatchScene(
         }
         lastTick = frame.tick
         shownPhase = frame.phase
+    }
+
+    /**
+     * Keeps the host's player moving through late or bunched snapshots instead of freezing and then jumping.
+     * With the Settings switch off it draws the earlier way, easing toward the latest snapshot. Debug traces record
+     * the step both methods would take from the same snapshots, whichever is on screen.
+     */
+    private fun drawRival(frame: Frame, body: Body, position: Vector2, snap: Boolean, now: Double, mix: Float) {
+        if (snap) {
+            rivalSmoother.snap(body, now)
+            legacyRival.set(body.x, body.y)
+        } else {
+            if (frame.tick != lastTick) rivalSmoother.accept(body, now)
+            rivalSmoother.sample(now)
+            legacyRival.lerp(stick.set(body.x, body.y), mix)
+        }
+        if (smoothing) position.set(rivalSmoother.x, rivalSmoother.y) else position.set(legacyRival)
+        val capture = trace
+        if (capture != null && !snap && hasLastRival && frame.phase == Phase.PLAY) {
+            val stepNew = hypot(position.x - lastRival.x, position.y - lastRival.y)
+            val stepOld = hypot(legacyRival.x - lastLegacyRival.x, legacyRival.y - lastLegacyRival.y)
+            capture.record("rival_step_new_milliunits", (stepNew * 1000).toLong(), frame.tick)
+            capture.record("rival_step_old_milliunits", (stepOld * 1000).toLong(), frame.tick)
+            if (hypot(body.vx, body.vy) > 20f) {
+                if (stepNew < 0.05f) capture.record("rival_freeze_new", 1, frame.tick)
+                if (stepOld < 0.05f) capture.record("rival_freeze_old", 1, frame.tick)
+            }
+        }
+        lastRival.set(position)
+        lastLegacyRival.set(legacyRival)
+        hasLastRival = !snap
     }
 
     private fun playImpact(event: Impact) {
@@ -405,7 +456,8 @@ class MatchScene(
         drawPlayerLabels(localSlot, frame)
         if (mode == Mode.LOCAL) drawLocalScore(localSlot, frame, timer)
         else {
-            text(if (match.pingMs == null) "NEARBY MATCH" else "LINK ${match.pingMs} MS", 180f, 698f, 11f, MUTED)
+            val quality = match.linkQuality?.let { " $it" }.orEmpty()
+            text(if (match.pingMs == null) "NEARBY MATCH$quality" else "LINK ${match.pingMs} MS$quality", 180f, 698f, 11f, MUTED)
             text("YOU", 74f, 677f, 10f, playerColor(localSlot))
             text("RIVAL", 285f, 677f, 10f, playerColor(1 - localSlot))
             text((frame?.scores?.get(localSlot) ?: 0).toString(), 74f, 654f, 23f, CREAM)
@@ -456,6 +508,9 @@ class MatchScene(
         text(if (controls[slot].charge > 0f) "RELEASE TO SHOOT" else "HOLD FOR POWER", 282f, 14f, 10f, MUTED)
     }
 
+    /** A row with a shorter and a longer button around the match length. */
+    private class Stepper(val label: String, val shorter: () -> Unit, val longer: () -> Unit)
+
     private data class Overlay(
         val title: String,
         val caption: String,
@@ -463,7 +518,44 @@ class MatchScene(
         val primary: (() -> Unit)? = null,
         val alternate: String = "Leave match",
         val secondary: (() -> Unit)? = null,
+        val stepper: Stepper? = null,
     )
+
+    private fun lengthLabel(seconds: Int) = when {
+        seconds < 120 -> "$seconds s"
+        seconds % 60 == 0 -> "${seconds / 60} min"
+        else -> "${seconds / 60} min ${seconds % 60} s"
+    }
+
+    /** The finished-match screen: offer a rematch, wait for an answer, or answer the opponent's offer. */
+    private fun finishedOverlay(frame: Frame): Overlay {
+        val named = if (frame.winner == 0) "Lime wins" else "Coral wins"
+        val result = if (mode == Mode.LOCAL) named else if (frame.winner == localSlot) "You win" else "Opponent wins"
+        val score = "${frame.scores[0]}  -  ${frame.scores[1]}   /   FULL TIME"
+        val talk = match.talk ?: return Overlay(result, score, secondary = quit, alternate = "Back to lobby")
+        val stepper = Stepper(lengthLabel(talk.seconds), { match.rematchAdjust(-1) }, { match.rematchAdjust(1) })
+        val offered = lengthLabel(talk.offered).uppercase()
+        return when (talk.stage) {
+            RematchTalk.Stage.CHOOSING -> Overlay(
+                result, if (talk.declined) "OPPONENT DECLINED   /   $score" else score,
+                if (mode == Mode.LOCAL) "Rematch" else "Offer rematch", match::rematchMain,
+                "Back to lobby", quit, stepper,
+            )
+            RematchTalk.Stage.OFFERED -> Overlay(
+                "Rematch offered", "WAITING FOR YOUR OPPONENT   /   $offered MATCH",
+                "Cancel offer", match::rematchCancel, "Back to lobby", quit,
+            )
+            RematchTalk.Stage.ACCEPTED -> Overlay(
+                "Accepted", "WAITING FOR THE HOST TO START   /   $offered MATCH",
+                "Cancel", match::rematchCancel, "Back to lobby", quit,
+            )
+            RematchTalk.Stage.INCOMING -> Overlay(
+                "Rematch?", "YOUR OPPONENT OFFERS $offered   /   CHANGE THE TIME TO COUNTER",
+                if (talk.seconds == talk.offered) "Accept" else "Counter offer", match::rematchMain,
+                "Decline", match::rematchDecline, stepper,
+            )
+        }
+    }
 
     private fun overlay(frame: Frame?): Overlay? {
         val link = match.linkState
@@ -478,13 +570,7 @@ class MatchScene(
                 Overlay("Reconnecting", "KEEP BOTH PHONES NEARBY", secondary = quit)
             match.waiting || frame == null ->
                 Overlay("Waiting for opponent", "THE MATCH CLOCK IS PAUSED", secondary = quit)
-            frame.phase == Phase.FINISHED -> {
-                val named = if (frame.winner == 0) "Lime wins" else "Coral wins"
-                val result = if (mode == Mode.LOCAL) named else if (frame.winner == localSlot) "You win" else "Opponent wins"
-                Overlay(result, "${frame.scores[0]}  -  ${frame.scores[1]}   /   FULL TIME",
-                    if (match.ready) "Opponent pending" else "Rematch",
-                    if (match.ready) null else match::requestRematch, "Back to lobby", quit)
-            }
+            frame.phase == Phase.FINISHED -> finishedOverlay(frame)
             else -> null
         }
     }
@@ -494,17 +580,29 @@ class MatchScene(
         batch.projectionMatrix = viewport.camera.combined
         shapes.begin(ShapeRenderer.ShapeType.Filled)
         fill(VEIL, 0f, 0f, 360f, 720f)
-        rounded(NET_LINES, 37f, 224f, 286f, 256f, 18f)
-        rounded(HEADER, 39f, 226f, 282f, 252f, 17f)
-        rounded(LIME, 154f, 452f, 52f, 4f, 2f)
+        // A panel with a time stepper grows upward so the buttons stay where they always were.
+        val lift = if (overlay.stepper != null) STEPPER_LIFT else 0f
+        rounded(NET_LINES, 37f, 224f, 286f, 256f + lift, 18f)
+        rounded(HEADER, 39f, 226f, 282f, 252f + lift, 17f)
+        rounded(LIME, 154f, 452f + lift, 52f, 4f, 2f)
         if (overlay.action != null) rounded(if (overlay.primary == null) NET_LINES else LIME, 62f, 294f, 236f, 43f, 12f)
         if (overlay.secondary != null) rounded(RAIL, 62f, 243f, 236f, 43f, 12f)
+        if (overlay.stepper != null) {
+            rounded(RAIL, 62f, STEPPER_BOTTOM, 48f, STEPPER_TOP - STEPPER_BOTTOM, 10f)
+            rounded(RAIL, 250f, STEPPER_BOTTOM, 48f, STEPPER_TOP - STEPPER_BOTTOM, 10f)
+        }
         shapes.end()
         batch.begin()
-        text(overlay.title, 180f, 424f, 42f, CREAM, maxWidth = 244f)
+        text(overlay.title, 180f, 424f + lift, 42f, CREAM, maxWidth = 244f)
         font.data.setScale(13f / font.capHeightAtUnit())
         font.color = MUTED
-        font.draw(batch, overlay.caption, 59f, 380f, 242f, Align.center, true)
+        font.draw(batch, overlay.caption, 59f, 380f + lift, 242f, Align.center, true)
+        overlay.stepper?.let {
+            val middle = (STEPPER_BOTTOM + STEPPER_TOP) / 2
+            text("-", 86f, middle, 26f, CREAM)
+            text(it.label, 180f, middle, 21f, CREAM)
+            text("+", 274f, middle, 26f, CREAM)
+        }
         overlay.action?.let { text(it, 180f, 316f, 21f, if (overlay.primary == null) CREAM else INK) }
         if (overlay.secondary != null) text(overlay.alternate, 180f, 265f, 19f, CREAM)
         batch.end()
@@ -567,6 +665,10 @@ class MatchScene(
         android.os.Handler(android.os.Looper.getMainLooper()).post { block() }
 
     private companion object {
+        // The match-length stepper sits between the caption and the main button, in the 360 by 720 game space.
+        const val STEPPER_BOTTOM = 345f
+        const val STEPPER_TOP = 381f
+        const val STEPPER_LIFT = 56f
         val CIRCLE = Array(33) { segment ->
             val angle = segment * PI.toFloat() / 16
             Vector2(cos(angle), sin(angle))

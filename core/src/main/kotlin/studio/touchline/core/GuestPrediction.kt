@@ -4,7 +4,7 @@ import kotlin.math.exp
 import kotlin.math.hypot
 
 /** Replays local input the host has not simulated yet. Scores always come from snapshots. */
-class GuestPrediction {
+class GuestPrediction(private val ballLead: Float = SMOOTH_BALL_LEAD) {
     private data class Step(val tick: Int, val controls: Controls)
 
     private val history = ArrayDeque<Step>()
@@ -97,7 +97,7 @@ class GuestPrediction {
                 }
             }
         }
-        val limit = if (speculativeKick == 0) MAX_BALL_LEAD else MAX_SHOT_LEAD
+        val limit = if (speculativeKick == 0) ballLead else MAX_SHOT_LEAD
         if (ballAge < limit) {
             val moving = requireNotNull(ball)
             val step = Pitch.STEP.coerceAtMost(limit - ballAge)
@@ -123,9 +123,15 @@ class GuestPrediction {
         return FootballMotion.bounded(player.copy(x = player.x + dx * correction, y = player.y + dy * correction))
     }
 
-    private companion object {
-        const val MAX_HISTORY = 42
-        const val MAX_BALL_LEAD = 0.065f
-        const val MAX_SHOT_LEAD = 0.23f
+    companion object {
+        /**
+         * How far past the newest snapshot the ball is advanced when no shot is pending. Snapshots normally arrive
+         * every 36 ms, so this only matters when the link stalls, and then it keeps the ball moving instead of
+         * freezing it. [PLAIN_BALL_LEAD] is the earlier, shorter value.
+         */
+        const val SMOOTH_BALL_LEAD = 0.12f
+        const val PLAIN_BALL_LEAD = 0.065f
+        private const val MAX_HISTORY = 42
+        private const val MAX_SHOT_LEAD = 0.23f
     }
 }
