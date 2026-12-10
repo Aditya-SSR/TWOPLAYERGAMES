@@ -1,6 +1,18 @@
-# Street Football
+# Touchline
 
-The first Android game in the Touchline collection. Street Football is a two-player, top-down football duel built around bank shots, strong saves and instant rematches. A match ends at three goals or after the selected length of active play. A tied match goes to golden goal. Choose 45 seconds, 90 seconds, or type a custom length from 15 to 600 seconds. The host chooses the duration for both phones. A ball trapped against the boards for five seconds returns to midfield. The countdown clears if the ball breaks free.
+Offline Android mini-games in one app. Select a game on the home screen to play solo, share one phone or connect two nearby phones.
+
+## Street Football
+
+The first game in the Touchline collection. Street Football is a two-player, top-down football duel built around bank shots, strong saves and instant rematches. A match ends at three goals or after the selected length of active play. A tied match goes to golden goal. Choose 45 seconds, 90 seconds, or type a custom length from 15 to 600 seconds. The host chooses the duration for both phones. A ball trapped against the boards for five seconds returns to midfield. The countdown clears if the ball breaks free.
+
+## Four in a Row
+
+Take turns dropping discs into a 7 × 6 grid. Four matching discs in a straight line win, and a full grid with no winner is a draw. The first player alternates on rematches. The two-phone version shares Nearby pairing and recovery with Street Football and uses a distinct discovery service so each lobby lists hosts for the selected game. The host validates each move against the current board and turn. The guest draws one local drop immediately, then reconciles it with the confirmed move history. Results are saved by game. Select Four in a Row on both phones before choosing Host nearby or Join nearby.
+
+## Pulse Courier
+
+A solo arcade score chase. Tap one of three lanes and guide the courier through the incoming gates. Green diamonds score and build a streak, blue openings offer a safe detour, and coral bars cause a crash. Five consecutive signals earn a shield that absorbs one collision. The track speeds up as you clear gates. The best completed score is saved on the phone. Pause any time, or restart from the results screen.
 
 ## Build
 
@@ -22,6 +34,8 @@ Install `app/build/outputs/apk/debug/app-debug.apk` on both phones for testing. 
 | `app/.../MatchTouch.kt` | Per-player multitouch controls and shot charging |
 | `app/.../MatchController.kt` | Shared match lifecycle, host snapshots, guest input and rematches |
 | `app/.../NearbyLink.kt` | Host discovery, pairing, disconnect recovery and message transport |
+| `core/.../FourPosition.kt` and `app/.../FourSession.kt` | Four in a Row rules and authoritative, turn-based multiplayer |
+| `core/.../CourierRun.kt` and `app/.../CourierActivity.kt` | Pulse Courier track generation, scoring and solo play screen |
 | `app/.../MatchFeedback.kt` | Short sound effects and material-specific impact vibration |
 | `app/.../FootballApp.kt` | Room history and DataStore preferences |
 

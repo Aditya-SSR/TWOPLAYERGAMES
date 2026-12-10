@@ -31,6 +31,15 @@ sealed interface MatchMessage {
     @Serializable data class Ping(val nonce: Long) : MatchMessage
     @Serializable data class Pong(val nonce: Long) : MatchMessage
     @Serializable data object Leave : MatchMessage
+
+    @Serializable data class FourMove(val matchId: String, val ply: Int, val column: Int) : MatchMessage
+    @Serializable data class FourState(
+        val matchId: String,
+        val round: Int,
+        val moves: List<Int>,
+        val replyTo: Int = -1,
+    ) : MatchMessage
+    @Serializable data object FourSync : MatchMessage
 }
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -52,6 +61,9 @@ object MatchProtocol {
         is MatchMessage.RematchOffer -> binary(8, MatchMessage.RematchOffer.serializer(), message)
         is MatchMessage.RematchReply -> binary(9, MatchMessage.RematchReply.serializer(), message)
         is MatchMessage.RematchCancel -> binary(10, MatchMessage.RematchCancel.serializer(), message)
+        is MatchMessage.FourMove -> binary(11, MatchMessage.FourMove.serializer(), message)
+        is MatchMessage.FourState -> binary(12, MatchMessage.FourState.serializer(), message)
+        MatchMessage.FourSync -> byteArrayOf(13)
     }
 
     private fun <T> binary(tag: Byte, serializer: KSerializer<T>, data: T): ByteArray =
@@ -75,6 +87,9 @@ object MatchProtocol {
                     8 -> ProtoBuf.decodeFromByteArray(MatchMessage.RematchOffer.serializer(), body)
                     9 -> ProtoBuf.decodeFromByteArray(MatchMessage.RematchReply.serializer(), body)
                     10 -> ProtoBuf.decodeFromByteArray(MatchMessage.RematchCancel.serializer(), body)
+                    11 -> ProtoBuf.decodeFromByteArray(MatchMessage.FourMove.serializer(), body)
+                    12 -> ProtoBuf.decodeFromByteArray(MatchMessage.FourState.serializer(), body)
+                    13 -> if (body.isEmpty()) MatchMessage.FourSync else return null
                     else -> return null
                 }
             }
@@ -96,6 +111,12 @@ object MatchProtocol {
             is MatchMessage.RematchCancel -> validId(message.matchId)
             is MatchMessage.Ping -> message.nonce > 0
             is MatchMessage.Pong -> message.nonce > 0
+            is MatchMessage.FourMove -> validId(message.matchId) && message.ply in 0 until FourPosition.SIZE &&
+                message.column in 0 until FourPosition.COLUMNS
+            is MatchMessage.FourState -> validId(message.matchId) && message.round in 0..1_000_000 &&
+                message.replyTo in -1 until FourPosition.SIZE &&
+                FourPosition.replay(message.round % 2, message.moves) != null
+            MatchMessage.FourSync -> true
             is MatchMessage.Presence, MatchMessage.Leave -> true
         }
         return message.takeIf { valid }

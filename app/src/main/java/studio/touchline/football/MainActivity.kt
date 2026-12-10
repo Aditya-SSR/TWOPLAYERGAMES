@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.Window
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
@@ -20,6 +21,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -98,20 +101,24 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val app = application as FootballApp
         setContent {
-            val options by app.options.collectAsStateWithLifecycle()
-            val systemDark = isSystemInDarkTheme()
-            val dark = options.theme == "Dark" || options.theme == "System" && systemDark
-            SideEffect {
-                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !dark
-                WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = !dark
-            }
-            MaterialTheme(colorScheme = if (dark) Dark else Light) {
+            TouchlineTheme(window, app) {
                 Shell(app, ::requestPermissionsForNearby, ::launchMatch)
             }
         }
     }
 
-    private fun launchMatch(mode: Mode, seconds: Int) {
+    private fun launchMatch(game: Game, mode: Mode, seconds: Int) {
+        when (game) {
+            Game.COURIER -> {
+                startActivity(Intent(this, CourierActivity::class.java))
+                return
+            }
+            Game.FOUR -> {
+                startActivity(Intent(this, FourActivity::class.java).putExtra(MatchActivity.MODE, mode.name))
+                return
+            }
+            Game.FOOTBALL -> Unit
+        }
         startActivity(Intent(this, MatchActivity::class.java).apply {
             if (BuildConfig.DEBUG) intent.getStringExtra(LatencyTrace.EXTRA)?.let {
                 putExtra(LatencyTrace.EXTRA, it)
@@ -148,19 +155,37 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Shell(app: FootballApp, missingPermissions: () -> Array<String>, launch: (Mode, Int) -> Unit) {
+internal fun TouchlineTheme(window: Window, app: FootballApp, content: @Composable () -> Unit) {
+    val options by app.options.collectAsStateWithLifecycle()
+    val systemDark = isSystemInDarkTheme()
+    val dark = options.theme == "Dark" || options.theme == "System" && systemDark
+    SideEffect {
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = !dark
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = !dark
+    }
+    MaterialTheme(colorScheme = if (dark) Dark else Light, content = content)
+}
+
+@Composable
+private fun Shell(app: FootballApp, missingPermissions: () -> Array<String>, launch: (Game, Mode, Int) -> Unit) {
     var screen by rememberSaveable { mutableStateOf("home") }
+    var gameName by rememberSaveable { mutableStateOf(Game.FOOTBALL.name) }
+    val game = Game.valueOf(gameName)
     var pending by rememberSaveable { mutableStateOf(Mode.HOST.name) }
     var permissionDenied by rememberSaveable { mutableStateOf(false) }
     var preset by rememberSaveable { mutableIntStateOf(MatchLength.DEFAULT) }
     var custom by rememberSaveable { mutableStateOf(false) }
     var typedTime by rememberSaveable { mutableStateOf("") }
     var hostDuration by rememberSaveable { mutableIntStateOf(MatchLength.DEFAULT) }
-    val selection = if (custom) MatchLength.parse(typedTime) else preset
+    val selection = when {
+        game != Game.FOOTBALL -> MatchLength.DEFAULT
+        custom -> MatchLength.parse(typedTime)
+        else -> preset
+    }
     val link by app.nearby.state.collectAsStateWithLifecycle()
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         permissionDenied = missingPermissions().isNotEmpty()
-        if (!permissionDenied) app.nearby.open(Mode.valueOf(pending))
+        if (!permissionDenied) app.nearby.open(Mode.valueOf(pending), game)
     }
     fun goHome() {
         if (screen == "lobby") app.nearby.leave()
@@ -171,13 +196,13 @@ private fun Shell(app: FootballApp, missingPermissions: () -> Array<String>, lau
         screen = "lobby"
         permissionDenied = false
         val missing = missingPermissions()
-        if (missing.isEmpty()) app.nearby.open(mode) else permissions.launch(missing)
+        if (missing.isEmpty()) app.nearby.open(mode, game) else permissions.launch(missing)
     }
     BackHandler(screen != "home") { goHome() }
     LaunchedEffect(link.status, screen) {
         if (screen == "lobby" && link.status == LinkStatus.CONNECTED) {
             screen = "home"
-            launch(link.mode, hostDuration)
+            launch(game, link.mode, hostDuration)
         }
     }
     Scaffold(containerColor = MaterialTheme.colorScheme.background) { insets ->
@@ -193,26 +218,42 @@ private fun Shell(app: FootballApp, missingPermissions: () -> Array<String>, lau
                         fontSize = 16.sp, letterSpacing = 3.sp, modifier = Modifier.weight(1f))
                     TextButton(onClick = { screen = "settings" }) { Text("Settings") }
                 }
-                Cover()
-                DurationPicker(preset, custom, typedTime, selection,
-                    onPreset = { preset = it; custom = false },
-                    onCustom = { custom = true },
-                    onTime = { typedTime = it },
-                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Game.entries.forEach { item ->
+                        FilterChip(selected = game == item, onClick = { gameName = item.name },
+                            label = { Text(item.title) })
+                    }
+                }
+                when (game) {
+                    Game.COURIER -> {
+                        val best by app.courierBest.collectAsStateWithLifecycle()
+                        CourierCover(best)
+                    }
+                    Game.FOUR -> FourCover()
+                    Game.FOOTBALL -> {
+                        Cover()
+                        DurationPicker(preset, custom, typedTime, selection,
+                            onPreset = { preset = it; custom = false },
+                            onCustom = { custom = true },
+                            onTime = { typedTime = it },
+                        )
+                    }
+                }
                 Button(
-                    onClick = { selection?.let { launch(Mode.LOCAL, it) } },
+                    onClick = { selection?.let { launch(game, Mode.LOCAL, it) } },
                     enabled = selection != null,
                     shape = RoundedCornerShape(16.dp),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 15.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Play on this phone", fontWeight = FontWeight.Bold, fontSize = 17.sp,
+                        Text(if (game.supportsNearby) "Play on this phone" else "Play solo",
+                            fontWeight = FontWeight.Bold, fontSize = 17.sp,
                             modifier = Modifier.weight(1f))
                         Text("→", fontSize = 22.sp)
                     }
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (game.supportsNearby) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(
                         onClick = { selection?.let { hostDuration = it; enter(Mode.HOST) } },
                         enabled = selection != null,
@@ -227,16 +268,20 @@ private fun Shell(app: FootballApp, missingPermissions: () -> Array<String>, lau
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.33f))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = { screen = "how" }) { Text("How to play") }
-                    TextButton(onClick = { screen = "history" }) { Text("Match history") }
+                    if (game.supportsNearby) TextButton(onClick = { screen = "history" }) { Text("Match history") }
                 }
             } else {
                 TextButton(onClick = ::goHome) { Text("←  Home") }
                 when (screen) {
-                    "lobby" -> Lobby(link, Mode.valueOf(pending), hostDuration, permissionDenied,
+                    "lobby" -> Lobby(link, game, Mode.valueOf(pending), hostDuration, permissionDenied,
                         retry = { enter(Mode.valueOf(pending)) }, app.nearby)
                     "settings" -> Settings(app)
-                    "history" -> History(app)
-                    "how" -> Instructions()
+                    "history" -> History(app, game)
+                    "how" -> when (game) {
+                        Game.COURIER -> CourierInstructions()
+                        Game.FOUR -> FourInstructions()
+                        Game.FOOTBALL -> Instructions()
+                    }
                 }
             }
         }
@@ -330,7 +375,7 @@ private fun PageTitle(text: String) = Text(text, style = MaterialTheme.typograph
     fontWeight = FontWeight.Black)
 
 @Composable
-private fun Lobby(state: LinkState, mode: Mode, duration: Int, denied: Boolean, retry: () -> Unit, nearby: NearbyLink) {
+private fun Lobby(state: LinkState, game: Game, mode: Mode, duration: Int, denied: Boolean, retry: () -> Unit, nearby: NearbyLink) {
     PageTitle(if (mode == Mode.HOST) "Host nearby" else "Find a match")
     if (denied) {
         Text("Allow nearby permissions in Android Settings to connect to another phone.")
@@ -348,21 +393,22 @@ private fun Lobby(state: LinkState, mode: Mode, duration: Int, denied: Boolean, 
         return
     }
     if (state.status == LinkStatus.IDLE) {
-        Button(onClick = retry) { Text(if (mode == Mode.HOST) "Open nearby pitch" else "Find nearby pitches") }
+        Button(onClick = retry) { Text(if (mode == Mode.HOST) "Open nearby match" else "Find nearby matches") }
         return
     }
     if (mode == Mode.HOST) {
         Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(state.name.ifBlank { "Opening pitch…" }, color = MaterialTheme.colorScheme.primary,
+                Text(state.name.ifBlank { "Opening match…" }, color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("$duration-second match", style = MaterialTheme.typography.titleMedium)
-                Text("Ask your friend to tap Join nearby and select this pitch.")
+                Text(if (game == Game.FOOTBALL) "$duration-second match" else game.title,
+                    style = MaterialTheme.typography.titleMedium)
+                Text("Ask your friend to select ${game.title} and tap Join nearby.")
             }
         }
     } else {
         if (state.rooms.isEmpty()) Text("Looking for a host. Keep both phones on this screen.")
-        Text("The host sets the match length.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (game == Game.FOOTBALL) Text("The host sets the match length.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         state.rooms.forEach { room ->
             OutlinedButton(onClick = { nearby.join(room) }, modifier = Modifier.fillMaxWidth(),
                 enabled = state.status == LinkStatus.LOOKING) { Text(room.label) }
@@ -371,6 +417,11 @@ private fun Lobby(state: LinkState, mode: Mode, duration: Int, denied: Boolean, 
     if (state.detail.isNotBlank()) Text(state.detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Text("Turn on Bluetooth and Wi-Fi on both phones.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    PairingDialog(state, nearby)
+}
+
+@Composable
+internal fun PairingDialog(state: LinkState, nearby: NearbyLink) {
     state.code?.let { code ->
         AlertDialog(
             onDismissRequest = nearby::decline,
@@ -417,8 +468,8 @@ private fun ToggleRow(label: String, value: Boolean, changed: (Boolean) -> Unit)
 }
 
 @Composable
-private fun History(app: FootballApp) {
-    val history by app.history.collectAsStateWithLifecycle(initialValue = emptyList())
+private fun History(app: FootballApp, game: Game) {
+    val history by remember(app, game) { app.history(game) }.collectAsStateWithLifecycle(initialValue = emptyList())
     PageTitle("Match history")
     if (history.isEmpty()) {
         Text("Finished matches will appear here.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -431,7 +482,12 @@ private fun History(app: FootballApp) {
             .background(MaterialTheme.colorScheme.surface).padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(if (result.mode == Mode.LOCAL.name) "Same phone" else "Two phones", fontWeight = FontWeight.Bold)
-                Text(if (result.winner == 0) "Lime won" else "Coral won",
+                val outcome = when (result.winner) {
+                    0 -> "Lime won"
+                    1 -> "Coral won"
+                    else -> "Draw"
+                }
+                Text(outcome,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             }
             Spacer(Modifier.width(12.dp))

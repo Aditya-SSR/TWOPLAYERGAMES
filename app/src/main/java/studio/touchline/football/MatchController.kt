@@ -265,7 +265,8 @@ class MatchController(private val mode: Mode, private val app: FootballApp, priv
                 val measured = raw.coerceIn(1, 2000).toInt()
                 pingMs = pingMs?.let { (it * 2 + measured) / 3 } ?: measured
             }
-            is MatchMessage.Hello, MatchMessage.Leave -> Unit
+            is MatchMessage.Hello, MatchMessage.Leave,
+            is MatchMessage.FourMove, is MatchMessage.FourState, MatchMessage.FourSync -> Unit
         }
     }
 

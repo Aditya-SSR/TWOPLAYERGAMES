@@ -4,8 +4,10 @@ import android.app.Application
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -15,6 +17,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,18 +47,19 @@ data class MatchResult(
     val greenScore: Int,
     val coralScore: Int,
     val winner: Int,
+    @ColumnInfo(defaultValue = "'FOOTBALL'") val game: String = Game.FOOTBALL.name,
 )
 
 @Dao
 interface ResultsDao {
-    @Query("SELECT * FROM match_results ORDER BY completedAt DESC, id DESC LIMIT 50")
-    fun recent(): Flow<List<MatchResult>>
+    @Query("SELECT * FROM match_results WHERE game = :game ORDER BY completedAt DESC, id DESC LIMIT 50")
+    fun recent(game: String): Flow<List<MatchResult>>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun record(result: MatchResult)
 }
 
-@Database(entities = [MatchResult::class], version = 1, exportSchema = false)
+@Database(entities = [MatchResult::class], version = 2, exportSchema = false)
 abstract class ResultsDatabase : RoomDatabase() {
     abstract fun results(): ResultsDao
 }
@@ -75,9 +80,23 @@ class FootballApp : Application() {
         }
     }
     private val database by lazy {
-        Room.databaseBuilder(this, ResultsDatabase::class.java, "street-football.db").build()
+        Room.databaseBuilder(this, ResultsDatabase::class.java, "street-football.db")
+            .addMigrations(AddGameToResults)
+            .build()
     }
-    val history by lazy { database.results().recent() }
+    fun history(game: Game) = database.results().recent(game.name)
+
+    val courierBest by lazy {
+        preferenceStore.data.map { it[COURIER_BEST] ?: 0 }
+            .stateIn(scope, SharingStarted.Eagerly, 0)
+    }
+
+    fun saveCourierBest(score: Int) = scope.launch {
+        preferenceStore.edit { data ->
+            if (score > (data[COURIER_BEST] ?: 0)) data[COURIER_BEST] = score
+        }
+    }
+
     val options by lazy {
         preferenceStore.data.map { values ->
             Options(values[SOUND] ?: true, values[HAPTICS] ?: true, values[THEME] ?: "System", values[SMOOTHING] ?: true)
@@ -96,10 +115,24 @@ class FootballApp : Application() {
         ))
     }
 
+    fun saveFour(matchId: String, mode: Mode, winner: Int?) = scope.launch {
+        database.results().record(MatchResult(
+            matchId, System.currentTimeMillis(), mode.name,
+            if (winner == 0) 1 else 0, if (winner == 1) 1 else 0, winner ?: -1, Game.FOUR.name,
+        ))
+    }
+
+    private object AddGameToResults : Migration(1, 2) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE match_results ADD COLUMN game TEXT NOT NULL DEFAULT 'FOOTBALL'")
+        }
+    }
+
     private companion object {
         val SOUND = booleanPreferencesKey("sound")
         val HAPTICS = booleanPreferencesKey("haptics")
         val THEME = stringPreferencesKey("theme")
         val SMOOTHING = booleanPreferencesKey("smoothing")
+        val COURIER_BEST = intPreferencesKey("courier_best")
     }
 }

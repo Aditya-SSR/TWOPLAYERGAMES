@@ -33,8 +33,8 @@ android {
         applicationId = "studio.touchline.football"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.2.2"
+        versionCode = 8
+        versionName = "0.4.0"
         ndk { abiFilters += nativeArchitectures }
     }
     buildFeatures {

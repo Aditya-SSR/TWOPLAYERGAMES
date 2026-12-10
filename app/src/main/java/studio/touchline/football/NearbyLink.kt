@@ -32,6 +32,14 @@ import studio.touchline.core.MatchMessage
 import studio.touchline.core.MatchProtocol
 
 enum class Mode { LOCAL, HOST, GUEST }
+
+enum class Game(val title: String, val room: String? = null, val service: String? = null) {
+    FOOTBALL("Street Football", "Pitch", "studio.touchline.football.match"),
+    FOUR("Four in a Row", "Board", "studio.touchline.four.match"),
+    COURIER("Pulse Courier");
+
+    val supportsNearby: Boolean get() = service != null
+}
 enum class LinkStatus { IDLE, LOOKING, REQUESTING, VERIFY, CONNECTED, RECOVERING, CLOSED }
 
 data class NearbyRoom(val id: String, val label: String)
@@ -51,6 +59,9 @@ class NearbyLink(private val context: Context) {
     private val mutableState = MutableStateFlow(LinkState())
     val state = mutableState.asStateFlow()
     private val incoming = ArrayBlockingQueue<MatchMessage>(128)
+    private val mutableMessages = MutableStateFlow(0)
+    internal val boardMessages = mutableMessages.asStateFlow()
+    private var game = Game.FOOTBALL
     private val rooms = linkedMapOf<String, String>()
     private var localToken = ""
     private var peerToken: String? = null
@@ -89,11 +100,12 @@ class NearbyLink(private val context: Context) {
     fun available() = GoogleApiAvailability.getInstance()
         .isGooglePlayServicesAvailable(context) == ConnectionResult.SUCCESS
 
-    fun open(mode: Mode) {
-        check(mode != Mode.LOCAL)
+    fun open(mode: Mode, game: Game = Game.FOOTBALL) {
+        check(mode != Mode.LOCAL && game.supportsNearby)
         reset()
         localToken = UUID.randomUUID().toString()
-        val name = "Pitch " + localToken.take(4).uppercase()
+        this.game = game
+        val name = "${game.room} " + localToken.take(4).uppercase()
         mutableState.value = LinkState(LinkStatus.LOOKING, mode, name)
         if (!available()) {
             closeWith("Two-phone play requires Google Play services on both phones.")
@@ -109,7 +121,7 @@ class NearbyLink(private val context: Context) {
         mutableState.value = state.value.copy(status = LinkStatus.REQUESTING, detail = "Waiting for the host.")
         val attempt = generation
         client.requestConnection(state.value.name, room.id, lifecycle(attempt), connectionOptions)
-            .addOnFailureListener { if (attempt == generation) pairingFailed("Could not reach this pitch.") }
+            .addOnFailureListener { if (attempt == generation) pairingFailed("Could not reach this match.") }
     }
 
     fun confirm() {
@@ -209,17 +221,18 @@ class NearbyLink(private val context: Context) {
             recovering = recoveringUntil != 0L,
             detail = if (recoveringUntil != 0L) "Looking for the same player." else "",
         )
+        val service = checkNotNull(game.service)
         if (state.value.mode == Mode.HOST) {
             client.startAdvertising(
-                state.value.name, SERVICE_ID, lifecycle(attempt),
+                state.value.name, service, lifecycle(attempt),
                 AdvertisingOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT)
                     .setConnectionType(ConnectionType.DISRUPTIVE).build(),
             ).addOnFailureListener { if (generation == attempt) searchFailed(it) }
         } else {
             client.startDiscovery(
-                SERVICE_ID, object : EndpointDiscoveryCallback() {
+                service, object : EndpointDiscoveryCallback() {
                     override fun onEndpointFound(id: String, info: DiscoveredEndpointInfo) = onMain(attempt) {
-                        if (endpoint != null || info.serviceId != SERVICE_ID) return@onMain
+                        if (endpoint != null || info.serviceId != service) return@onMain
                         rooms[id] = info.endpointName.take(40)
                         publishRooms()
                         if (recoveringUntil != 0L && selectedName == rooms[id]) {
@@ -304,6 +317,7 @@ class NearbyLink(private val context: Context) {
                     incoming.poll()
                     incoming.offer(message)
                 }
+                if (game == Game.FOUR) mutableMessages.value++
             }
         }
 
@@ -325,7 +339,7 @@ class NearbyLink(private val context: Context) {
     private fun finishHandshake(id: String, hello: MatchMessage.Hello) {
         if (id != endpoint) return
         if (hello.version != MatchProtocol.VERSION) {
-            closeWith("Both phones need the same version of Street Football.")
+            closeWith("Both phones need the same version of ${game.title}.")
             return
         }
         if (peerToken != null && peerToken != hello.token) {
@@ -421,8 +435,6 @@ class NearbyLink(private val context: Context) {
     }
 
     private companion object {
-        const val SERVICE_ID = "studio.touchline.football.match"
-
         /**
          * The default BALANCED type only changes Wi-Fi or Bluetooth state "if necessary", which can leave a match on
          * Bluetooth. DISRUPTIVE lets Nearby move to a faster medium and may drop the phone's internet connection,
