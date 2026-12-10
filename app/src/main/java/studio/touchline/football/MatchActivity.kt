@@ -1,6 +1,7 @@
 package studio.touchline.football
 
 import android.annotation.SuppressLint
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.window.OnBackInvokedCallback
@@ -14,6 +15,7 @@ class MatchActivity : AndroidApplication() {
     private val app get() = application as FootballApp
     private var mode = Mode.LOCAL
     private var backCallback: OnBackInvokedCallback? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,6 +48,40 @@ class MatchActivity : AndroidApplication() {
             backCallback = callback
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (mode != Mode.LOCAL) holdLowLatencyWifi()
+    }
+
+    override fun onPause() {
+        releaseLowLatencyWifi()
+        super.onPause()
+    }
+
+    /**
+     * Keeps the Wi-Fi radio out of power-save while a nearby match is on screen. In power-save the radio sleeps
+     * between beacons (about 100 ms apart) and the access point holds packets until it wakes, which shows up as
+     * latency spikes of that size. Android only honours the low-latency mode for a foreground app with the screen on,
+     * which is exactly a match; elsewhere it quietly does nothing.
+     */
+    private fun holdLowLatencyWifi() {
+        if (wifiLock?.isHeld == true) return
+        val manager = applicationContext.getSystemService(WIFI_SERVICE) as? WifiManager ?: return
+        val lockMode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        else @Suppress("DEPRECATION") WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        wifiLock = runCatching {
+            manager.createWifiLock(lockMode, "touchline:match").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
+    }
+
+    private fun releaseLowLatencyWifi() {
+        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+        wifiLock = null
     }
 
     @SuppressLint("GestureBackNavigation") // Android 13 and later use the registered platform dispatcher.

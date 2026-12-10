@@ -13,6 +13,8 @@ import com.google.android.gms.nearby.connection.BandwidthInfo
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.ConnectionInfo
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
+import com.google.android.gms.nearby.connection.ConnectionOptions
+import com.google.android.gms.nearby.connection.ConnectionType
 import com.google.android.gms.nearby.connection.ConnectionResolution
 import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
 import com.google.android.gms.nearby.connection.DiscoveryOptions
@@ -62,7 +64,9 @@ class NearbyLink(private val context: Context) {
     private var inFlightId: Long? = null
     private val flushFrame = Runnable { flushRealtime() }
     private var inFlightAt = 0L
-    private var bandwidthQuality: Int? = null
+    /** Last [BandwidthInfo.Quality] Nearby reported for the active link; LOW is Bluetooth-class. */
+    @Volatile var bandwidthQuality: Int? = null
+        private set
     private val trace get() = (context as FootballApp).latencyTrace
     private val frameTimeout = Runnable {
         inFlightId?.let {
@@ -104,7 +108,7 @@ class NearbyLink(private val context: Context) {
         endpoint = room.id
         mutableState.value = state.value.copy(status = LinkStatus.REQUESTING, detail = "Waiting for the host.")
         val attempt = generation
-        client.requestConnection(state.value.name, room.id, lifecycle(attempt))
+        client.requestConnection(state.value.name, room.id, lifecycle(attempt), connectionOptions)
             .addOnFailureListener { if (attempt == generation) pairingFailed("Could not reach this pitch.") }
     }
 
@@ -208,7 +212,8 @@ class NearbyLink(private val context: Context) {
         if (state.value.mode == Mode.HOST) {
             client.startAdvertising(
                 state.value.name, SERVICE_ID, lifecycle(attempt),
-                AdvertisingOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build(),
+                AdvertisingOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT)
+                    .setConnectionType(ConnectionType.DISRUPTIVE).build(),
             ).addOnFailureListener { if (generation == attempt) searchFailed(it) }
         } else {
             client.startDiscovery(
@@ -417,5 +422,13 @@ class NearbyLink(private val context: Context) {
 
     private companion object {
         const val SERVICE_ID = "studio.touchline.football.match"
+
+        /**
+         * The default BALANCED type only changes Wi-Fi or Bluetooth state "if necessary", which can leave a match on
+         * Bluetooth. DISRUPTIVE lets Nearby move to a faster medium and may drop the phone's internet connection,
+         * which is acceptable for an offline two-phone match. See docs/NETWORKING.md.
+         */
+        val connectionOptions: ConnectionOptions = ConnectionOptions.Builder()
+            .setConnectionType(ConnectionType.DISRUPTIVE).build()
     }
 }

@@ -27,7 +27,13 @@ import studio.touchline.core.Frame
 
 private val Context.preferenceStore by preferencesDataStore(name = "football")
 
-data class Options(val sound: Boolean = true, val haptics: Boolean = true, val theme: String = "System")
+data class Options(
+    val sound: Boolean = true,
+    val haptics: Boolean = true,
+    val theme: String = "System",
+    /** Keeps the rival moving through late snapshots on a two-phone match. See docs/NETWORKING.md. */
+    val smoothing: Boolean = true,
+)
 
 @Entity(tableName = "match_results")
 data class MatchResult(
@@ -74,13 +80,14 @@ class FootballApp : Application() {
     val history by lazy { database.results().recent() }
     val options by lazy {
         preferenceStore.data.map { values ->
-            Options(values[SOUND] ?: true, values[HAPTICS] ?: true, values[THEME] ?: "System")
+            Options(values[SOUND] ?: true, values[HAPTICS] ?: true, values[THEME] ?: "System", values[SMOOTHING] ?: true)
         }.stateIn(scope, SharingStarted.Eagerly, Options())
     }
 
     fun sound(value: Boolean) = scope.launch { preferenceStore.edit { it[SOUND] = value } }
     fun haptics(value: Boolean) = scope.launch { preferenceStore.edit { it[HAPTICS] = value } }
     fun theme(value: String) = scope.launch { preferenceStore.edit { it[THEME] = value } }
+    fun smoothing(value: Boolean) = scope.launch { preferenceStore.edit { it[SMOOTHING] = value } }
 
     fun save(frame: Frame, mode: Mode) = scope.launch {
         database.results().record(MatchResult(
@@ -93,5 +100,6 @@ class FootballApp : Application() {
         val SOUND = booleanPreferencesKey("sound")
         val HAPTICS = booleanPreferencesKey("haptics")
         val THEME = stringPreferencesKey("theme")
+        val SMOOTHING = booleanPreferencesKey("smoothing")
     }
 }
