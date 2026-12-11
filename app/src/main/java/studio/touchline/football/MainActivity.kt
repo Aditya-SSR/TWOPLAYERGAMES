@@ -120,6 +120,11 @@ class MainActivity : ComponentActivity() {
                 startActivity(Intent(this, FourActivity::class.java).putExtra(MatchActivity.MODE, mode.name))
                 return
             }
+            Game.TICTACTOE, Game.DOTS, Game.REVERSI -> {
+                startActivity(Intent(this, TurnActivity::class.java)
+                    .putExtra(MatchActivity.MODE, mode.name).putExtra(TurnActivity.GAME, game.name))
+                return
+            }
             Game.FOOTBALL -> Unit
         }
         startActivity(Intent(this, MatchActivity::class.java).apply {
@@ -221,10 +226,13 @@ private fun Shell(app: FootballApp, missingPermissions: () -> Array<String>, lau
                         fontSize = 16.sp, letterSpacing = 3.sp, modifier = Modifier.weight(1f))
                     NavButton("Settings", onClick = { screen = "settings" })
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Game.entries.forEach { item ->
-                        GameTile(item, selected = game == item, onClick = { gameName = item.name },
-                            modifier = Modifier.weight(1f))
+                Game.entries.chunked(3).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { item ->
+                            GameTile(item, selected = game == item, onClick = { gameName = item.name },
+                                modifier = Modifier.weight(1f))
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
                 when (game) {
@@ -233,6 +241,7 @@ private fun Shell(app: FootballApp, missingPermissions: () -> Array<String>, lau
                         CourierCover(best)
                     }
                     Game.FOUR -> FourCover()
+                    Game.TICTACTOE, Game.DOTS, Game.REVERSI -> TurnCover(game)
                     Game.FOOTBALL -> {
                         Cover()
                         DurationPicker(preset, custom, typedTime, selection,
@@ -280,6 +289,7 @@ private fun Shell(app: FootballApp, missingPermissions: () -> Array<String>, lau
                     "how" -> when (game) {
                         Game.COURIER -> CourierInstructions()
                         Game.FOUR -> FourInstructions()
+                        Game.TICTACTOE, Game.DOTS, Game.REVERSI -> TurnInstructions(game)
                         Game.FOOTBALL -> Instructions()
                     }
                 }
@@ -374,6 +384,9 @@ private fun GameTile(game: Game, selected: Boolean, onClick: () -> Unit, modifie
         Game.FOOTBALL -> "Street\nFootball" to "2 players"
         Game.FOUR -> "Four in\na Row" to "2 players"
         Game.COURIER -> "Pulse\nCourier" to "Solo"
+        Game.TICTACTOE -> "Tic-Tac-\nToe" to "2 players"
+        Game.DOTS -> "Dots and\nBoxes" to "2 players"
+        Game.REVERSI -> "Reversi\n" to "2 players"
     }
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(16.dp)
